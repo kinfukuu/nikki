@@ -38,7 +38,7 @@ button.secondary,.filebtn.secondary{background:#eee;color:#333}
 <h1>nikki</h1>
 <div class="sub">誰のためでもない、私の記録。</div>
 <section>
-<h2>日記を書く</h2>
+<h2 id="formHeading">新しい一言</h2>
 <label>日付</label>
 <input type="date" id="date">
 <label>今日の気分（任意）</label>
@@ -50,19 +50,19 @@ button.secondary,.filebtn.secondary{background:#eee;color:#333}
 <input type="file" id="photos" accept="image/*" multiple>
 <div class="photos" id="preview"></div>
 <div class="actions">
-<button onclick="saveEntry()">保存する</button>
-<button class="secondary" onclick="clearForm()">今日に戻る</button>
+<button id="save" onclick="saveEntry()">投稿する</button>
+<button class="secondary" onclick="clearForm()">新規投稿</button>
 <button id="delete" class="danger" onclick="deleteEntry()" disabled>日記を削除</button>
 </div>
 <div id="status"></div>
 </section>
 <section>
-<h2>あの日の今日</h2>
-<div id="memories" class="empty"></div>
+<h2>タイムライン</h2>
+<div id="entries"></div>
 </section>
 <section>
-<h2>日記一覧</h2>
-<div id="entries"></div>
+<h2>あの日の今日</h2>
+<div id="memories" class="empty"></div>
 </section>
 <section>
 <h2>バックアップ・復元</h2>
@@ -87,20 +87,26 @@ let data={};
 let currentPhotos=[];
 let currentMood="";
 let activeDate="";
+let activeId=null;
+let storageReadable=true;
+const newId=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+"-"+Math.random().toString(36).slice(2);
+const timeLabel=e=>e.createdAt&&Number.isFinite(Date.parse(e.createdAt))?new Date(e.createdAt).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"}):"時刻不明";
+const normalize=entries=>{if(!entries||typeof entries!=="object"||Array.isArray(entries))throw Error("format");const out=Object.create(null);for(const [id,e] of Object.entries(entries)){if(!e||typeof e!=="object"||!/^\d{4}-\d{2}-\d{2}$/.test(e.date)||typeof e.body!=="string"|| (e.photos!==undefined&&(!Array.isArray(e.photos)||e.photos.some(p=>typeof p!=="string"))))throw Error("format");out[id]={...e,id};}return out};
 let baseline="";
 let photosPending=false;
 const MOODS=[["😄","とても楽しい"],["🙂","良い"],["😌","穏やか"],["😐","普通"],["😔","落ち込んだ"],["😠","怒り"],["😫","疲れた"]];
 const lengthOf=s=>Array.from(s).length;
 const snapshot=()=>JSON.stringify([$("body").value,currentMood,currentPhotos]);
 const canLeave=()=>!photosPending&&(snapshot()===baseline||confirm("保存していない変更を破棄しますか？"));
-try{data=JSON.parse(localStorage.getItem(KEY)||"{}")}catch(e){data={}}
+try{data=normalize(JSON.parse(localStorage.getItem(KEY)||"{}"))}catch(e){data=Object.create(null);storageReadable=false}
 $("date").value=today();
 function persist(){
+if(!storageReadable)throw Error("storage unreadable");
 localStorage.setItem(KEY,JSON.stringify(data));
 }
 function msg(s){$("status").textContent=s}
 function updateCount(){
-const value=$("body").value,n=lengthOf(value),legacy=n>140&&value===(data[activeDate]?.body||"");
+const value=$("body").value,n=lengthOf(value),legacy=n>140&&value===(data[activeId]?.body||"");
 $("count").textContent=n+" / 140文字"+(legacy?"（以前の長文はそのまま保持）":n>140?"（140文字以内にしてください）":"");
 $("count").classList.toggle("over",n>140&&!legacy);
 }
@@ -111,9 +117,9 @@ const b=document.createElement("button");b.type="button";b.className="mood";b.te
 b.onclick=()=>{currentMood=currentMood===icon?"":icon;renderMoods()};$("moods").append(b);
 }
 }
-function loadDate(date){
-activeDate=date;$("date").value=date;
-const e=data[date];$("body").value=e?.body||"";currentMood=e?.mood||"";currentPhotos=[...(e?.photos||[])];$("photos").value="";
+function loadDate(date,id=null){
+activeDate=date;activeId=id;$("date").value=date;
+const e=id===null?null:data[id];$("formHeading").textContent=e?"投稿を編集":"新しい一言";$("save").textContent=e?"変更を保存":"投稿する";$("body").value=e?.body||"";currentMood=e?.mood||"";currentPhotos=[...(e?.photos||[])];$("photos").value="";
 renderPhotos();renderMoods();updateCount();$("delete").disabled=!e;baseline=snapshot();msg(e?"保存済みの日記":"");render();
 }
 function clearForm(){
@@ -123,11 +129,11 @@ loadDate(today());
 $("body").addEventListener("input",updateCount);
 function deleteEntry(){
 if(photosPending){msg("写真の読み込み中です");return}
-const date=activeDate,previous=data[date];if(!previous)return;
-if(!confirm(date+"の日記を写真と気分も含めて削除しますか？ 元に戻せません。"))return;
-delete data[date];
-try{persist()}catch(e){data[date]=previous;msg("削除できませんでした");return}
-loadDate(date);msg("日記を削除しました");
+const id=activeId,previous=data[id];if(!previous)return;
+if(!confirm(previous.date+" "+timeLabel(previous)+" のこの投稿だけを削除しますか？ 元に戻せません。"))return;
+delete data[id];
+try{persist()}catch(e){data[id]=previous;msg("削除できませんでした");return}
+loadDate(activeDate);msg("投稿を削除しました");
 }
 $("closePhoto").onclick=()=>{$("lightbox").hidden=true;$("largePhoto").removeAttribute("src")};
 $("lightbox").onclick=e=>{if(e.target===$("lightbox"))$("closePhoto").click()};
@@ -178,26 +184,28 @@ function saveEntry(){
 if(photosPending){msg("写真の読み込み中です");return}
 const date=activeDate;
 if(!date){msg("日付を選択してください");return}
-const previous=data[date],body=$("body").value;
+const id=activeId||newId(),previous=activeId?data[activeId]:null,body=$("body").value;
 if(lengthOf(body)>140&&body!==(previous?.body||"")){msg("一言日記は140文字以内で保存してください");return}
 if(!body.trim()&&!currentMood&&!currentPhotos.length&&!previous?.title){msg("一言・気分・写真のいずれかを入力してください");return}
-const entry={...previous,id:date,date,title:previous?.title||"",body,mood:currentMood,photos:[...currentPhotos],updatedAt:new Date().toISOString()};
-data[date]=entry;
+const now=new Date().toISOString();
+const entry={...previous,id,date,title:previous?.title||"",body,mood:currentMood,photos:[...currentPhotos],createdAt:previous?previous.createdAt||null:now,updatedAt:now};
+data[id]=entry;
 try{
-persist();baseline=snapshot();$("delete").disabled=false;updateCount();msg("保存しました");render();
+persist();
 }catch(e){
-if(previous)data[date]=previous;else delete data[date];
-msg("保存容量が不足しています。バックアップを取ってください");
+if(previous)data[id]=previous;else delete data[id];
+msg("保存できません。保存容量やバックアップをご確認ください");return;
 }
+loadDate(date);msg(previous?"変更を保存しました":"投稿しました。続けて入力できます");
 }
-function openEntry(date){
-if(!data[date]||!canLeave())return;
-loadDate(date);msg("日記を編集中です");
+function openEntry(id){
+if(!data[id]||!canLeave())return;
+loadDate(data[id].date,id);msg("投稿を編集中です");
 window.scrollTo({top:0,behavior:"smooth"});
 }
 function makeEntry(e){
 const div=document.createElement("div");div.className="entry";
-const date=document.createElement("small");date.textContent=e.date;
+const date=document.createElement("small");date.textContent=e.date+" "+timeLabel(e);
 const title=document.createElement("strong");
 title.textContent=e.title?" "+e.title:"";
 const p=document.createElement("p");
@@ -209,13 +217,13 @@ const small=document.createElement("small");
 small.textContent="写真 "+e.photos.length+"枚";
 div.append(small);
 }
-div.onclick=()=>openEntry(e.date);
+div.onclick=()=>openEntry(e.id);
 return div;
 }
 function render(){
 const list=$("entries"),mem=$("memories");
 list.replaceChildren();mem.replaceChildren();
-const entries=Object.values(data).sort((a,b)=>b.date.localeCompare(a.date));
+const entries=Object.values(data).sort((a,b)=>b.date.localeCompare(a.date)||(b.createdAt||"").localeCompare(a.createdAt||"")||b.id.localeCompare(a.id));
 if(!entries.length)list.textContent="まだ日記がありません";
 entries.forEach(e=>list.append(makeEntry(e)));
 let count=0;
@@ -223,17 +231,18 @@ for(const years of [1,3]){
 const d=new Date($("date").value+"T12:00:00");
 d.setFullYear(d.getFullYear()-years);
 const key=[d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
-if(data[key]){
+const matches=entries.filter(e=>e.date===key);
+if(matches.length){
 const h=document.createElement("h3");
 h.textContent=years+"年前の今日";
-mem.append(h,makeEntry(data[key]));count++;
+mem.append(h,...matches.map(makeEntry));count++;
 }
 }
 if(!count)mem.textContent="この日の過去の日記はまだありません";
 }
 $("date").onchange=()=>{const next=$("date").value;if(!next||!canLeave()){$("date").value=activeDate;return}loadDate(next)};
 function backup(){
-const blob=new Blob([JSON.stringify({app:"nikki",version:1,entries:data},null,2)],{type:"application/json"});
+const blob=new Blob([JSON.stringify({app:"nikki",version:2,entries:data},null,2)],{type:"application/json"});
 const url=URL.createObjectURL(blob);
 const a=document.createElement("a");a.href=url;
 a.download="nikki-backup-"+today()+".json";
@@ -243,15 +252,16 @@ $("restore").onchange=async e=>{
 const file=e.target.files[0];if(!file)return;
 try{
 const obj=JSON.parse(await file.text());
-if(obj.app!=="nikki"||obj.version!==1||!obj.entries||Array.isArray(obj.entries)||typeof obj.entries!=="object")throw Error("format");
+if(obj.app!=="nikki"||![1,2].includes(obj.version)||!obj.entries||Array.isArray(obj.entries)||typeof obj.entries!=="object")throw Error("format");
 if(!confirm("現在の日記をバックアップの内容で置き換えますか？"))return;
-const old=data;data=obj.entries;
-try{persist();loadDate(today());msg("復元しました")}
-catch(err){data=old;msg("復元に失敗しました。保存容量をご確認ください")}
+if(photosPending)return;
+const restored=normalize(obj.entries),old=data,oldReadable=storageReadable;data=restored;storageReadable=true;
+try{persist()}catch(err){data=old;storageReadable=oldReadable;msg("復元に失敗しました。保存容量をご確認ください");return}
+loadDate(today());msg("復元しました")
 }catch(err){msg("対応していないバックアップファイルです")}
 e.target.value="";
 };
-loadDate(today());
+loadDate(today());if(!storageReadable)msg("既存データを読み込めません。上書きを防止しています。");
 </script>
 </body>
 </html>
